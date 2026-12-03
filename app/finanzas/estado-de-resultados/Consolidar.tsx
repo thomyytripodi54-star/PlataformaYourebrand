@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import { MESES } from "@/lib/finanzas";
-import { CFI, COP, ING, LINEAS, OTROS, calcularER, type Ajustes } from "@/lib/er/motor";
+import { CFI, COP, EXCLUIDO, ING, LINEAS, OTROS, calcularER, claveDeLinea, type Ajustes, type Detalle } from "@/lib/er/motor";
 import { claveItem, control, fuenteUrlDe, itemsRevisar, validarConfirmacion, type Resoluciones } from "@/lib/er/mes";
 import { confirmarMes, prepararBorrador, type Borrador } from "./actions";
 
@@ -96,9 +96,25 @@ export function Consolidar({ anio, mes, clientesMesAnterior, onClose }: { anio: 
       } else setError(r.error);
     });
   };
-  const elegirLinea = (fila: number | "+", k: string, linea: string) => {
-    if (fila !== "+") setAjustes((a) => ({ ...a, filas: { ...a.filas, [String(fila)]: linea } }));
+  /** Línea elegida para un ítem, o "No sumar" (EXCLUIDO). Vale también para los renglones que agrega la plataforma ("+"). */
+  const elegirLinea = (d: Detalle, k: string, linea: string) => {
+    setAjustes((a) => {
+      const excluir = (a.excluir ?? []).filter((x) => x !== k);
+      if (linea === EXCLUIDO) return { ...a, excluir: [...excluir, k] };
+      return { ...a, excluir, filas: { ...a.filas, [claveDeLinea(d.fila, d.nombre, d.tipo)]: linea } };
+    });
     setRes((r) => ({ ...r, [k]: { linea, confirmado: r[k]?.confirmado ?? false } }));
+  };
+  /** Monto corregido a mano ("785.000", "785000" o "785000,50"). Vacío o igual al original: vuelve al detectado. */
+  const corregirMonto = (d: Detalle, k: string, texto: string) => {
+    const n = Number(texto.replace(/[^\d,.-]/g, "").replace(/\./g, "").replace(",", "."));
+    const original = d.montoOriginal ?? d.monto;
+    setAjustes((a) => {
+      const montos = { ...(a.montos ?? {}) };
+      if (!texto.trim() || !Number.isFinite(n) || n === original) delete montos[k];
+      else montos[k] = n;
+      return { ...a, montos };
+    });
   };
 
   const m = borrador?.metricas;
@@ -187,7 +203,7 @@ export function Consolidar({ anio, mes, clientesMesAnterior, onClose }: { anio: 
                     <h3 className="text-sm font-black uppercase tracking-tight">
                       Revisar <span className="ml-1 rounded-full bg-accent px-2 py-0.5 text-[11px] text-white">{items.filter((d) => !res[claveItem(d)]?.confirmado).length}</span>
                     </h3>
-                    <p className="text-xs text-zinc-500">Lo que la skill marcó para decidir vos. Elegí la línea y confirmá cada uno: el ER se recalcula al instante.</p>
+                    <p className="text-xs text-zinc-500">Lo que la skill marcó para decidir vos. Elegí la línea, corregí el monto o marcá «No sumar» si es un duplicado, y confirmá cada uno: el ER se recalcula al instante.</p>
                     <ul className="mt-3 space-y-2">
                       {items.map((d) => {
                         const k = claveItem(d);
@@ -197,21 +213,38 @@ export function Consolidar({ anio, mes, clientesMesAnterior, onClose }: { anio: 
                             <div className="flex flex-wrap items-center gap-2 text-sm">
                               <span className="rounded bg-ink px-1.5 text-[11px] font-bold text-white">F{d.fila}</span>
                               <b>{d.nombre}</b>
-                              <span className="tabular-nums text-zinc-600">{ars(d.monto)}</span>
+                              <span className={`tabular-nums text-zinc-600 ${d.linea === EXCLUIDO ? "line-through opacity-60" : ""}`}>{ars(d.monto)}</span>
                               <span className="text-xs text-zinc-500">· {d.tipo}</span>
+                              {d.montoOriginal !== undefined && <span className="text-xs text-zinc-500">(detectado {ars(d.montoOriginal)})</span>}
+                              {d.linea === EXCLUIDO && <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-bold uppercase text-zinc-500">No se suma</span>}
                             </div>
                             <p className="mt-1 text-xs text-zinc-600">{d.nota}</p>
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                               <select
-                                value={res[k]?.linea ?? d.linea}
-                                disabled={d.fila === "+"}
-                                onChange={(e) => elegirLinea(d.fila, k, e.target.value)}
+                                value={d.linea === EXCLUIDO ? EXCLUIDO : (res[k]?.linea ?? d.linea)}
+                                onChange={(e) => elegirLinea(d, k, e.target.value)}
                                 className="rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-xs"
+                                aria-label={`Línea para ${d.nombre}`}
                               >
                                 {LINEAS.map((l) => (
                                   <option key={l}>{l}</option>
                                 ))}
+                                <option value={EXCLUIDO}>No sumar (duplicado / no corresponde)</option>
                               </select>
+                              {d.linea !== EXCLUIDO && (
+                                <label className="flex items-center gap-1.5 text-xs text-zinc-500">
+                                  Monto
+                                  <input
+                                    key={`${k}-${d.monto}`}
+                                    defaultValue={Math.round(d.monto).toLocaleString("es-AR")}
+                                    inputMode="decimal"
+                                    onBlur={(e) => corregirMonto(d, k, e.target.value)}
+                                    onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                                    className="w-28 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-right text-xs tabular-nums"
+                                    aria-label={`Monto de ${d.nombre}`}
+                                  />
+                                </label>
+                              )}
                               <button
                                 onClick={() => setRes((r) => ({ ...r, [k]: { linea: r[k]?.linea ?? d.linea, confirmado: !ok } }))}
                                 className={`rounded-full px-3 py-1.5 text-xs font-bold ${ok ? "bg-ink text-white" : "border border-ink"}`}

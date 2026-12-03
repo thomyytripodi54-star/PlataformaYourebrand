@@ -104,9 +104,28 @@ export type Bloque = {
   meta: { usd: number; eur: number; bajas: unknown; nuevos: unknown; calc: { ing: number; egr: number; res: number } | null };
 };
 export type ClienteNotion = { alias: string[]; paga_ars?: number | null; paga_eur?: number | null; duracion?: number; desde?: string | null };
-export type Ajustes = { filas?: Record<string, string>; agregar?: { concepto: string; linea: string; monto: number }[] };
+/**
+ * Ajustes de la pantalla de revisión.
+ * - `filas`: línea elegida. Las filas del Excel por número ("37"); los renglones que agrega la plataforma ("+") por `+|nombre|tipo`.
+ * - `montos`: monto corregido a mano, por ítem (`fila|nombre|tipo`, igual que la clave de REVISAR).
+ * - `excluir`: ítems que no se suman (por ejemplo, un cobro duplicado), por la misma clave.
+ */
+export type Ajustes = {
+  filas?: Record<string, string>;
+  agregar?: { concepto: string; linea: string; monto: number }[];
+  montos?: Record<string, number>;
+  excluir?: string[];
+};
+export const EXCLUIDO = "EXCLUIDO";
+/** Clave de un ítem (la misma que usa la lista REVISAR). */
+export const claveDeItem = (f: number | "+", nombre: string, tipo: string) => `${f}|${nombre}|${tipo}`;
+/** Clave para la línea elegida: la fila del Excel o, para los renglones agregados, el ítem. */
+export const claveDeLinea = (f: number | "+", nombre: string, tipo: string) => (f === "+" ? `+|${nombre}|${tipo}` : String(f));
+/** Cuánto mueve la utilidad un monto en una línea (ingresos suman, el resto resta). */
+const efecto = (linea: string, monto: number) => (linea === EXCLUIDO ? 0 : (ING as readonly string[]).includes(linea) ? monto : -monto);
 
-export type Detalle = { fila: number | "+"; nombre: string; tipo: string; monto: number; linea: string; nota: string; revisar: boolean };
+/** `clave`: única por renglón (una misma fila del Excel puede dar dos renglones del mismo tipo: la segunda lleva "#2"). */
+export type Detalle = { fila: number | "+"; nombre: string; tipo: string; monto: number; linea: string; nota: string; revisar: boolean; clave: string; montoOriginal?: number };
 
 export function calcularER(bloques: Bloque[], idx: number, roles0: Record<string, string>, clientes: ClienteNotion[], aj: Ajustes = {}) {
   const roles = Object.fromEntries(Object.entries(roles0).map(([k, v]) => [norm(k), v]));
@@ -145,11 +164,25 @@ export function calcularER(bloques: Bloque[], idx: number, roles0: Record<string
   const det: Detalle[] = [];
   const rev: string[] = [];
   const explicado: { concepto: string; monto: number }[] = [];
-  const put = (f: number | "+", nombre: string, tipo: string, monto: number, linea0: string, nota = "") => {
-    const linea = aj.filas?.[String(f)] ?? linea0;
-    er[linea] += monto;
-    det.push({ fila: f, nombre, tipo, monto, linea, nota: nota.replace(/^\?/, ""), revisar: nota.startsWith("?") });
+  const repetidas = new Map<string, number>();
+  const put = (f: number | "+", nombre: string, tipo: string, monto0: number, linea0: string, nota = "") => {
+    const base = claveDeItem(f, nombre, tipo);
+    const n = (repetidas.get(base) ?? 0) + 1;
+    repetidas.set(base, n);
+    const item = n > 1 ? `${base}#${n}` : base;
+    const elegida = aj.filas?.[claveDeLinea(f, nombre, tipo)] ?? linea0;
+    const linea = aj.excluir?.includes(item) ? EXCLUIDO : elegida;
+    const manual = aj.montos?.[item];
+    const monto = typeof manual === "number" && Number.isFinite(manual) ? manual : monto0;
+    if (linea !== EXCLUIDO) er[linea] += monto;
+    det.push({ fila: f, nombre, tipo, monto, linea, nota: nota.replace(/^\?/, ""), revisar: nota.startsWith("?"), clave: item, ...(monto !== monto0 ? { montoOriginal: monto0 } : {}) });
     if (nota.startsWith("?")) rev.push(`F${f} ${nombre} ${f0(monto)} → ${linea}: ${nota.slice(1)}`);
+    // Una fila del Excel excluida o con el monto corregido ya no coincide con el "Calculo diferido": se explica sola.
+    if (f !== "+") {
+      const dif = efecto(linea, monto) - efecto(elegida, monto0);
+      if (Math.abs(dif) > 0.004) explicado.push({ concepto: `F${f} ${nombre}: ${linea === EXCLUIDO ? "no se suma (excluido a mano)" : `monto corregido a mano (${f0(monto0)} → ${f0(monto)})`}`, monto: dif });
+    }
+    return { linea, monto };
   };
 
   // cobros duplicados del mismo cliente
@@ -198,7 +231,7 @@ export function calcularER(bloques: Bloque[], idx: number, roles0: Record<string
     }
     if (x.egr) {
       if (x.dif < 0) {
-        det.push({ fila: x.fila, nombre: n, tipo: "egreso prepago", monto: x.egr, linea: "EXCLUIDO", nota: "se devenga por la columna violeta", revisar: false });
+        det.push({ fila: x.fila, nombre: n, tipo: "egreso prepago", monto: x.egr, linea: "EXCLUIDO", nota: "se devenga por la columna violeta", revisar: false, clave: `${claveDeItem(x.fila, n, "egreso prepago")}` });
         continue;
       }
       const [linea, nota] = catEgreso(n, x.egr, x.fEgr, roles);
@@ -207,8 +240,9 @@ export function calcularER(bloques: Bloque[], idx: number, roles0: Record<string
   }
   for (const [k, v] of vig) {
     if (!vistosDif.has(k)) {
-      put("+", v.nombre, "cuota faltante", v.cuota, DUR[v.n] ?? "RRSS Trim diferidos", `?faltaba en el Excel: pagó ${f0(v.total)} en ${v.mes} por ${v.n} meses`);
-      explicado.push({ concepto: `${v.nombre}: diferido faltante en el Excel (pagó ${f0(v.total)} en ${v.mes})`, monto: v.cuota });
+      const r = put("+", v.nombre, "cuota faltante", v.cuota, DUR[v.n] ?? "RRSS Trim diferidos", `?faltaba en el Excel: pagó ${f0(v.total)} en ${v.mes} por ${v.n} meses`);
+      // Si se excluye (por ejemplo, ya estaba cargada con otro nombre), tampoco explica diferencia contra el Excel.
+      if (r.linea !== EXCLUIDO) explicado.push({ concepto: `${v.nombre}: diferido faltante en el Excel (pagó ${f0(v.total)} en ${v.mes})`, monto: efecto(r.linea, r.monto) });
     }
   }
   for (const ad of aj.agregar ?? []) put("+", ad.concepto, "ajuste manual", ad.monto, ad.linea);
