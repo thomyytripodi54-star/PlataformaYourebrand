@@ -67,3 +67,39 @@ test("casos de la skill: Rafaela faltante, AQ a lo cobrado, prepago Meet Alfred,
   assert.equal(d("bruno pack")[0].linea, "Sueldo marketing");
   assert.ok(t.revisar.some((r) => r.includes("Nicolasito")));
 });
+
+/* ---------- Revisión: excluir duplicados y corregir montos ---------- */
+import { control } from "@/lib/er/mes";
+
+test("revisión: un renglón se puede excluir o corregir y el control contra el Excel sigue cerrando", async () => {
+  await crearBalance(xlsx);
+  const base = await ts();
+  const sinExplicar = control(base).sinExplicar;
+  const items = base.detalle.filter((d) => d.revisar);
+  assert.ok(items.length > 0, "el fixture tiene ítems para revisar");
+  for (const d of items) {
+    const k = d.clave;
+    // Excluir: deja de sumar en su línea y se marca EXCLUIDO, sin abrir una diferencia nueva contra el Excel.
+    const ex = await ts({ excluir: [k] });
+    const dEx = ex.detalle.find((x) => x.clave === k)!;
+    assert.equal(dEx.linea, "EXCLUIDO", `${k} excluido`);
+    cerca(ex.lineas[d.linea], base.lineas[d.linea] - d.monto, `línea ${d.linea} sin ${k}`);
+    cerca(control(ex).sinExplicar, sinExplicar, `control con ${k} excluido`);
+    // Corregir el monto: suma el nuevo monto y tampoco abre diferencia.
+    const nuevo = Math.round(d.monto / 2);
+    const co = await ts({ montos: { [k]: nuevo } });
+    cerca(co.lineas[d.linea], base.lineas[d.linea] - d.monto + nuevo, `línea ${d.linea} con ${k} corregido`);
+    assert.equal(co.detalle.find((x) => x.clave === k)!.montoOriginal, d.monto);
+    cerca(control(co).sinExplicar, sinExplicar, `control con ${k} corregido`);
+  }
+});
+
+test("revisión: los renglones agregados por la plataforma (+) también aceptan otra línea", async () => {
+  await crearBalance(xlsx);
+  const base = await ts();
+  const mas = base.detalle.find((d) => d.fila === "+" && d.revisar);
+  if (!mas) return; // el fixture puede no tener cuotas faltantes
+  const otra = mas.linea === "RRSS Sems diferidos" ? "RRSS Trim diferidos" : "RRSS Sems diferidos";
+  const t = await ts({ filas: { [`+|${mas.nombre}|${mas.tipo}`]: otra } });
+  assert.equal(t.detalle.find((d) => d.fila === "+" && d.nombre === mas.nombre)!.linea, otra);
+});

@@ -13,7 +13,7 @@ export const fuenteUrlDe = (anio: number, mes: number) =>
   GIDS[`${anio}-${mes}`] ? `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=${GIDS[`${anio}-${mes}`]}` : `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`;
 
 /** Ítems a revisar: cada renglón que la skill marcó con "?". */
-export const claveItem = (d: { fila: number | "+"; nombre: string; tipo: string }) => `${d.fila}|${d.nombre}|${d.tipo}`;
+export const claveItem = (d: { fila: number | "+"; nombre: string; tipo: string; clave?: string }) => d.clave ?? `${d.fila}|${d.nombre}|${d.tipo}`;
 export type Resoluciones = Record<string, { linea: string; confirmado: boolean }>;
 
 export function itemsRevisar(er: ResultadoER) {
@@ -66,7 +66,17 @@ export function armarMes(b: BorradorMin, er: ResultadoER, ajustes: Ajustes, res:
     mejoras: [],
     ajustes: [
       ...er.explicado.map((x) => `${x.concepto}: ${x.monto >= 0 ? "+" : ""}${Math.round(x.monto).toLocaleString("es-AR")}`),
-      ...Object.entries(ajustes.filas ?? {}).map(([f, l]) => `Fila ${f} reclasificada a ${l}`),
+      ...Object.entries(ajustes.filas ?? {})
+        .filter(([f]) => !f.startsWith("+|"))
+        .map(([f, l]) => `Fila ${f} reclasificada a ${l}`),
+      // Renglones agregados por la plataforma ("+") que se corrigieron a mano (las filas del Excel ya quedan en `explicado`).
+      ...Object.entries(ajustes.filas ?? {})
+        .filter(([f]) => f.startsWith("+|"))
+        .map(([f, l]) => `${f.split("|")[1]} (${f.split("|")[2]}) reclasificado a ${l}`),
+      ...(ajustes.excluir ?? []).filter((k) => k.startsWith("+|")).map((k) => `${k.split("|")[1]} (${k.split("|")[2]}): no se suma (excluido a mano)`),
+      ...Object.entries(ajustes.montos ?? {})
+        .filter(([k]) => k.startsWith("+|"))
+        .map(([k, v]) => `${k.split("|")[1]} (${k.split("|")[2]}): monto corregido a mano a ${Math.round(v).toLocaleString("es-AR")}`),
       ...explicaciones.map((x) => `${x.concepto}: ${Math.round(x.monto).toLocaleString("es-AR")} (explicación)`),
     ],
     revisar: itemsRevisar(er).map((d) => `F${d.fila} ${d.nombre} → ${res[claveItem(d)]?.linea ?? d.linea} (${d.nota})`),
